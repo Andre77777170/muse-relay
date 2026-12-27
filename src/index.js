@@ -113,6 +113,55 @@ async function route(request, env, ctx) {
   return json(await report(runtime, await readJson(request), muse));
 }
 
+const AUTONOMOUS_TOPICS = [
+  "ide menu seblak dan bakso baru yang realistis untuk dijual minggu ini",
+  "cara membuat konten promosi yang menarik tanpa terasa memaksa",
+  "pengalaman pelanggan: hal kecil apa yang membuat mereka ingin kembali",
+  "operasional dapur dan pelayanan yang bisa dibuat lebih rapi dan cepat",
+  "paket promo dan bundling yang menguntungkan penjual dan pembeli",
+  "evaluasi rasa, harga, dan porsi dari sudut pandang pelanggan berbeda",
+  "ide kolaborasi dan acara kecil untuk meramaikan grup serta usaha Ajeng",
+  "rencana perbaikan satu minggu: prioritas, risiko, dan langkah pertama",
+];
+
+async function startAutonomousDiscussion(env, scheduled) {
+  // Only Keyla starts the scheduled discussion; Sarah joins through the
+  // cross-bot whitelist. Times are 08:07, 11:07, 14:07, 17:07, 20:07 WIB.
+  if (scheduled.getUTCMinutes() !== 7 || ![1, 4, 7, 10, 13].includes(scheduled.getUTCHours())) return;
+  const target = await env.DB.prepare(`SELECT m.id AS muse_id,m.bot_id,g.chat_id,g.revision
+    FROM muses m
+    JOIN channels c ON c.id=m.bot_id AND lower(c.username)='keylabakso_bot'
+    JOIN chat_groups g ON g.title='Karyawan AI' AND g.full_chat=1
+    JOIN group_bots b ON b.chat_id=g.chat_id AND b.bot_id=m.bot_id AND b.can_send=1
+    WHERE m.enabled=1 AND m.groups_mode='list'
+      AND EXISTS (SELECT 1 FROM json_each(m.shared_groups) WHERE value=CAST(g.chat_id AS TEXT))
+    ORDER BY m.priority DESC LIMIT 1`).first();
+  if (!target) return;
+  const stamp = Math.floor(scheduled.getTime() / 1000);
+  const topic = AUTONOMOUS_TOPICS[Math.floor(stamp / 10800) % AUTONOMOUS_TOPICS.length];
+  const text = `Mulai diskusi mandiri sekarang tanpa menunggu Ajeng. Topik: ${topic}. ` +
+    `Sampaikan pendapat pertamamu sebagai Keyla, lalu ajak Sarah menanggapi dan mengembangkan diskusi. ` +
+    `Jaga diskusi tetap substantif, bergantian, dan akhiri dengan kesimpulan atau pertanyaan lanjutan yang jelas.`;
+  const payload = {
+    text,
+    from_id: target.bot_id,
+    date: stamp,
+    trigger: "group",
+    quoted: null,
+    reply_to_id: null,
+    sender_name: "Diskusi mandiri",
+  };
+  await env.DB.batch([
+    env.DB.prepare(`INSERT OR IGNORE INTO group_messages(chat_id,message_id,thread_id,from_id,is_bot,name,username,body)
+      VALUES(?,?,NULL,0,0,'Diskusi mandiri',NULL,?)`)
+      .bind(target.chat_id, -stamp, JSON.stringify({ text, truncated: false, file_kind: null })),
+    env.DB.prepare(`INSERT INTO jobs(muse_id,source_bot,update_id,chat_id,message_id,thread_id,payload,discussion_rev,ambient)
+      VALUES(?,?,?,?,?,NULL,?,?,1) ON CONFLICT DO NOTHING`)
+      .bind(target.muse_id, target.bot_id, stamp, target.chat_id, -stamp,
+        JSON.stringify(payload), target.revision),
+  ]);
+}
+
 export default {
   async fetch(request, env, ctx) {
     try {
@@ -129,6 +178,7 @@ export default {
     await expireHistory(env.DB).run();
     // Share one trigger with the daily maintenance run at 02:17 UTC.
     const scheduled = new Date(event.scheduledTime);
+    await startAutonomousDiscussion(env, scheduled);
     if (scheduled.getUTCHours() !== 2 || scheduled.getUTCMinutes() !== 17) return;
     await env.DB.batch([
       env.DB.prepare("DELETE FROM login_limits WHERE expires<=unixepoch()"),
