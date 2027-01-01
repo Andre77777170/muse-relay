@@ -70,7 +70,7 @@ function parseMessage(m, bot, fullChat) {
   // Telegram offsets and JS string indexes both count UTF-16 code units.
   const mentions = entities.filter(e =>
     (e.type === "text_mention" && e.user?.id === bot.id) ||
-    (e.type === "mention" && text.slice(e.offset, e.offset + e.length).toLowerCase() === "@" + bot.username)
+    (e.type === "mention" && text.slice(e.offset, e.offset + e.length).toLowerCase() === "@" + String(bot.username ?? "").toLowerCase())
   );
   if (isGroup && !toBot && !mentions.length && !fullChat) return null;
   let prompt = text;
@@ -152,7 +152,7 @@ export async function receive(update, env, ctx, bot, ownerRevision) {
       const raw = m.text ?? m.caption ?? "";
       const addressed = (m.entities ?? m.caption_entities ?? []).some(e => bots.some(b =>
         (e.type === "text_mention" && e.user?.id === b.id) ||
-        (e.type === "mention" && raw.slice(e.offset + 1, e.offset + e.length).toLowerCase() === b.username)));
+        (e.type === "mention" && raw.slice(e.offset + 1, e.offset + e.length).toLowerCase() === String(b.username ?? "").toLowerCase())));
       if (addressed || bots.some(b => b.id === m.reply_to_message?.from?.id)) return;
       if (moderator && moderator.bot_id !== bot.id) return;
     }

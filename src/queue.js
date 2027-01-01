@@ -127,9 +127,13 @@ async function privateContinuation(env, job, event, muse, upload) {
   const asksPrivate =
     /\b(lanjut|lanjutkan|pindah|chat|pesan|hubungi|bahas|diskusi)\b[^\n.!?]{0,60}\b(pribadi|private|japri|dm)\b/i.test(text) ||
     /\b(pribadi|private|japri|dm)\b[^\n.!?]{0,40}\b(lanjut|lanjutkan|chat|pesan|bahas|diskusi)\b/i.test(text);
+  const lowerText = text.toLowerCase();
+  const username = String(muse.username ?? "").toLowerCase();
   const addressed = ["mention", "reply"].includes(message.trigger) ||
-    (muse.name && text.toLowerCase().includes(String(muse.name).toLowerCase())) ||
-    (muse.username === "sarahseblak_bot" && /\bsarah\b/i.test(text));
+    (username && lowerText.includes("@" + username)) ||
+    (muse.name && lowerText.includes(String(muse.name).toLowerCase())) ||
+    (username === "sarahseblak_bot" &&
+      /(^|[^a-z0-9_])@?sarah(?:seblak(?:_bot)?)?(?=$|[^a-z0-9_])/i.test(text));
   const owner = job.chat_id < 0 && message.owner_revision != null && Boolean(await env.DB.prepare(
     "SELECT 1 FROM bridge_settings WHERE owner_id=? AND revision=?")
     .bind(message.from_id, message.owner_revision).first());
