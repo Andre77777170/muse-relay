@@ -715,6 +715,34 @@ const nextSpeaker=await poll(other.key);
 assert.equal(nextSpeaker.is_owner,false);
 assert.doesNotMatch(nextSpeaker.system_prompt,/全局最高权限/);
 await skip(other,nextSpeaker);
+// Owner group request can continue privately; destination is derived by Worker.
+await deliver(944,79,-99,"@oldbot Sarah, lanjut chat pribadi",[{type:"mention",offset:0,length:7}]);
+const nonOwnerPrivate=await poll(service.key);
+const sentBeforePrivate=sent.length;
+await request("/v1/event",{...event(nonOwnerPrivate,"Siap, lanjut di chat pribadi."),private_text:"halo"},auth(service.key),403);
+assert.equal(sent.length,sentBeforePrivate);
+await finish(service.key,nonOwnerPrivate,"Balasan grup biasa.");
+assert.equal(replies.at(-1).chat_id,-99);
+await skip(other,await poll(other.key));
+await deliver(945,ownerId,-99,"@oldbot Sarah, lanjut chat pribadi soal menu",[{type:"mention",offset:0,length:7}]);
+const ownerPrivate=await poll(service.key);
+assert.equal(ownerPrivate.is_owner,true);
+await request("/v1/event",{...event(ownerPrivate,"Siap, lanjut di chat pribadi."),private_text:"Pembuka pribadi",private_chat_id:79},auth(service.key),400);
+assert.equal(sent.length,sentBeforePrivate+1);
+const privateDone={...event(ownerPrivate,"Siap, lanjut di chat pribadi."),private_text:"Kita lanjut soal menu. Pilihan mana yang mau dibahas dulu?"};
+await request("/v1/event",privateDone,auth(service.key));
+assert.deepEqual(replies.slice(-2).map(r=>[r.chat_id,r.text]),[
+  [ownerId,"Kita lanjut soal menu. Pilihan mana yang mau dibahas dulu?"],
+  [-99,"Siap, lanjut di chat pribadi."],
+]);
+const sentAfterPrivate=sent.length;
+assert.equal((await request("/v1/event",privateDone,auth(service.key))).data.duplicate,true);
+assert.equal(sent.length,sentAfterPrivate);
+await skip(other,await poll(other.key));
+await deliver(946,ownerId,ownerId,"Lanjut yang tadi");
+const privateFollow=await poll(service.key);
+assert.equal(privateFollow.private_context.at(-1).assistant.text,"Kita lanjut soal menu. Pilihan mana yang mau dibahas dulu?");
+await finish(service.key,privateFollow,"ok");
 await group(936,false,22,{text:"转发",from:{id:ownerId},forward_origin:{type:"user"}});
 const forwarded=await poll(service.key);
 assert.equal(forwarded.is_owner,false);
