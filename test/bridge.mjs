@@ -771,6 +771,22 @@ const sentAfterFallback=sent.length;
 assert.equal((await request("/v1/event",fallbackDone,auth(service.key))).data.duplicate,true);
 assert.equal(sent.length,sentAfterFallback);
 await skip(other,await poll(other.key));
+// Capitalized stored username and the exact screenshot wording still address Sarah.
+sqlite.prepare("UPDATE channels SET username='Sarahseblak_Bot' WHERE id=100").run();
+await deliver(951,ownerId,-99,"@Sarahseblak_Bot lanjutkan pembahasan terakhir kita di pribadi",[{type:"mention",offset:0,length:16}]);
+const screenshotPrivate=await poll(service.key);
+await finish(service.key,screenshotPrivate,"Kita lanjut soal YouTube dari chat pribadi ini.");
+assert.deepEqual(replies.slice(-2).map(r=>[r.chat_id,r.text]),[
+  [ownerId,"Kita lanjut soal YouTube dari chat pribadi ini."],
+  [-99,"Siap, lanjut di chat pribadi."],
+]);
+await skip(other,await poll(other.key));
+await deliver(952,ownerId,-99,"@AdelRendang_Bot lanjutkan pembahasan terakhir kita di pribadi",[{type:"mention",offset:0,length:17}]);
+const otherBotPrivate=await poll(service.key);
+await finish(service.key,otherBotPrivate,"Balasan grup untuk bot lain.");
+assert.deepEqual([replies.at(-1).chat_id,replies.at(-1).text],[-99,"Balasan grup untuk bot lain."]);
+await skip(other,await poll(other.key));
+sqlite.prepare("UPDATE channels SET username='oldbot' WHERE id=100").run();
 failPrivateChatId=ownerId;
 await deliver(950,ownerId,-99,"@oldbot Sarah, lanjut chat pribadi soal menu",[{type:"mention",offset:0,length:7}]);
 const failedPrivate=await poll(service.key);
