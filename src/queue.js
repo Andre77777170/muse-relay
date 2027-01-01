@@ -120,8 +120,8 @@ function checkLease(e) {
   }
 }
 
-async function privateContinuation(env, job, event, muse) {
-  if (event.private_text === undefined) return null;
+async function privateContinuation(env, job, event, muse, upload) {
+  if (upload || event.type !== "done") return null;
   const message = JSON.parse(job.payload);
   const text = typeof message.text === "string" ? message.text : "";
   const asksPrivate =
@@ -134,12 +134,16 @@ async function privateContinuation(env, job, event, muse) {
     "SELECT 1 FROM bridge_settings WHERE owner_id=? AND revision=?")
     .bind(message.from_id, message.owner_revision).first());
   if (!owner || !asksPrivate || !addressed || !Number.isSafeInteger(message.from_id) || message.from_id <= 0) {
-    throw new BridgeError(403, "private_continuation_not_allowed");
+    if (event.private_text !== undefined) {
+      throw new BridgeError(403, "private_continuation_not_allowed");
+    }
+    return null;
   }
   return {
     chat_id: message.from_id,
     session: [muse.id, message.from_id, 0, message.from_id].join("/") +
       "/owner/" + message.owner_revision,
+    text: (event.private_text ?? event.text).trim().slice(0, 3500),
   };
 }
 
@@ -208,28 +212,44 @@ export async function report(env, event, muse, upload) {
   try {
     await checkTurn(db, job, upload);
     if (type === "moderate") return await moderate(env, job, event);
-    const continuation = await privateContinuation(env, job, event, muse);
-    if (continuation) job.private_session = continuation.session;
-    const { box, compact, trim } = await privateReply(env, job, event);
+    const continuation = await privateContinuation(env, job, event, muse, upload);
     if (type === "skip") {
       if (!(job.ambient || job.discussion_turn) || job.reply_ids !== "[]" || job.file_message_id) {
         throw new BridgeError(400, "cannot_skip");
       }
-    } else {
-      if (continuation && !job.file_message_id) {
-        // file_message_id is unused by a text-only done event; reuse it as the
-        // durable private-message marker so a same-seq retry does not resend.
-        const sent = await telegram(env, "sendMessage", {
-          chat_id: continuation.chat_id,
-          text: event.private_text.trim(),
-          link_preview_options: { is_disabled: true },
-        });
-        job.file_message_id = sent.message_id;
-        await db.prepare("UPDATE jobs SET file_message_id=? WHERE id=? AND lease=? AND muse_id=?")
-          .bind(sent.message_id, id, lease, muse.id).run();
+    } else if (continuation) {
+      let privateSent = Boolean(job.file_message_id);
+      if (!privateSent) {
+        try {
+          // file_message_id is unused by a text-only done event; reuse it as the
+          // durable private-message marker so a same-seq retry does not resend.
+          const sent = await telegram(env, "sendMessage", {
+            chat_id: continuation.chat_id,
+            text: continuation.text,
+            link_preview_options: { is_disabled: true },
+          });
+          job.file_message_id = sent.message_id;
+          await db.prepare("UPDATE jobs SET file_message_id=? WHERE id=? AND lease=? AND muse_id=?")
+            .bind(sent.message_id, id, lease, muse.id).run();
+          privateSent = true;
+        } catch (error) {
+          if (!(error instanceof BridgeError) ||
+              !["telegram_sendMessage_400", "telegram_sendMessage_403"].includes(error.message)) {
+            throw error;
+          }
+        }
       }
-      await publish(env, job, event, upload);
+      if (privateSent) {
+        job.private_session = continuation.session;
+        event.private_text = continuation.text;
+        event.text = "Siap, lanjut di chat pribadi.";
+      } else {
+        delete event.private_text;
+        event.text = "Aku belum bisa mengirim chat pribadi. Tekan Start di @sarahseblak_bot, lalu ulangi perintah lanjut pribadi di grup.";
+      }
     }
+    const { box, compact, trim } = await privateReply(env, job, event);
+    if (type !== "skip") await publish(env, job, event, upload);
     const finish = type !== "progress" ? ", done=unixepoch(), payload=NULL" : "";
     const shared = sharedReply(muse, job, event);
     const followUp = await nextTurn(db, job, shared);
