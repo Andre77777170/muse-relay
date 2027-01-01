@@ -89,7 +89,7 @@ async function route(request, env, ctx) {
   const key = request.headers.get("Authorization")?.match(/^Bearer (\S+)$/)?.[1];
   if (!key) throw new BridgeError(401, "unauthorized");
   const hash = await digest(key);
-  const muse = await env.DB.prepare(`SELECT m.id,m.bot_id,m.enabled,m.prompt,m.last_poll,m.signal_id,c.token_box,
+  const muse = await env.DB.prepare(`SELECT m.id,m.bot_id,m.name,m.enabled,m.prompt,m.last_poll,m.signal_id,c.username,c.token_box,
     (m.key_hash IS NOT NULL AND m.key_box IS NULL) AS needs_box,
     m.groups_mode,m.shared_groups,m.attachments,m.users
     FROM muses m JOIN channels c ON c.id=m.bot_id

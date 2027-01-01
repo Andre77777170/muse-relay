@@ -1,4 +1,4 @@
-import { BridgeError, download, publish, typing } from "./telegram.js";
+import { BridgeError, download, publish, telegram, typing } from "./telegram.js";
 import { activeTurn, checkTurn, nextTurn } from "./discussion.js";
 import { groupInfo, moderate, taskPrompt } from "./moderation.js";
 import { privateContext, privateReply } from "./private-context.js";
@@ -120,8 +120,39 @@ function checkLease(e) {
   }
 }
 
+async function privateContinuation(env, job, event, muse) {
+  if (event.private_text === undefined) return null;
+  const message = JSON.parse(job.payload);
+  const text = typeof message.text === "string" ? message.text : "";
+  const asksPrivate =
+    /\b(lanjut|lanjutkan|pindah|chat|pesan|hubungi|bahas|diskusi)\b[^\n.!?]{0,60}\b(pribadi|private|japri|dm)\b/i.test(text) ||
+    /\b(pribadi|private|japri|dm)\b[^\n.!?]{0,40}\b(lanjut|lanjutkan|chat|pesan|bahas|diskusi)\b/i.test(text);
+  const addressed = ["mention", "reply"].includes(message.trigger) ||
+    (muse.name && text.toLowerCase().includes(String(muse.name).toLowerCase())) ||
+    (muse.username === "sarahseblak_bot" && /\bsarah\b/i.test(text));
+  const owner = job.chat_id < 0 && message.owner_revision != null && Boolean(await env.DB.prepare(
+    "SELECT 1 FROM bridge_settings WHERE owner_id=? AND revision=?")
+    .bind(message.from_id, message.owner_revision).first());
+  if (!owner || !asksPrivate || !addressed || !Number.isSafeInteger(message.from_id) || message.from_id <= 0) {
+    throw new BridgeError(403, "private_continuation_not_allowed");
+  }
+  return {
+    chat_id: message.from_id,
+    session: [muse.id, message.from_id, 0, message.from_id].join("/") +
+      "/owner/" + message.owner_revision,
+  };
+}
+
 function checkEvent(e, upload) {
   checkLease(e);
+  if (["private_chat_id", "private_target", "target_chat_id"].some(field => e[field] !== undefined)) {
+    throw new BridgeError(400, "invalid_private_target");
+  }
+  if (e.private_text !== undefined &&
+      (upload || e.type !== "done" || typeof e.private_text !== "string" ||
+       !e.private_text.trim() || e.private_text.length > 3500)) {
+    throw new BridgeError(400, "invalid_private_text");
+  }
   if (upload || e.file_kind !== undefined) {
     if (!upload || e.type !== "done" || !["photo", "document"].includes(e.file_kind)) {
       throw new BridgeError(400, "invalid_attachment");
@@ -177,17 +208,35 @@ export async function report(env, event, muse, upload) {
   try {
     await checkTurn(db, job, upload);
     if (type === "moderate") return await moderate(env, job, event);
+    const continuation = await privateContinuation(env, job, event, muse);
+    if (continuation) job.private_session = continuation.session;
     const { box, compact, trim } = await privateReply(env, job, event);
     if (type === "skip") {
       if (!(job.ambient || job.discussion_turn) || job.reply_ids !== "[]" || job.file_message_id) {
         throw new BridgeError(400, "cannot_skip");
       }
-    } else await publish(env, job, event, upload);
+    } else {
+      if (continuation && !job.file_message_id) {
+        // file_message_id is unused by a text-only done event; reuse it as the
+        // durable private-message marker so a same-seq retry does not resend.
+        const sent = await telegram(env, "sendMessage", {
+          chat_id: continuation.chat_id,
+          text: event.private_text.trim(),
+          link_preview_options: { is_disabled: true },
+        });
+        job.file_message_id = sent.message_id;
+        await db.prepare("UPDATE jobs SET file_message_id=? WHERE id=? AND lease=? AND muse_id=?")
+          .bind(sent.message_id, id, lease, muse.id).run();
+      }
+      await publish(env, job, event, upload);
+    }
     const finish = type !== "progress" ? ", done=unixepoch(), payload=NULL" : "";
     const shared = sharedReply(muse, job, event);
     const followUp = await nextTurn(db, job, shared);
-    const commit = db.prepare(`UPDATE jobs SET seq=?, busy_until=0, shared_reply=?, private_box=?${finish}
-      WHERE id=? AND lease=? AND muse_id=?`).bind(seq, shared, box, id, lease, muse.id);
+    const commit = db.prepare(`UPDATE jobs SET seq=?, busy_until=0, shared_reply=?, private_box=?,
+      private_session=?${finish}
+      WHERE id=? AND lease=? AND muse_id=?`)
+      .bind(seq, shared, box, job.private_session ?? null, id, lease, muse.id);
     if (compact) await db.batch([commit, compact, trim]);
     else if (followUp) await db.batch([followUp, commit]);
     else await commit.run();
