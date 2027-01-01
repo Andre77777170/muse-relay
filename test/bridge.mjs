@@ -16,7 +16,7 @@ const ctx = { waitUntil: p => pending.push(p) };
 let webhook, subscribed;
 const sent = [], replies = [];
 const uploads = [], downloads = [];
-let throttleText = false;
+let throttleText = false, failPrivateChatId = null, privateAttempts = 0;
 const management = [];
 let adminRights = true, targetStatus = "member", failAction = false;
 globalThis.fetch = async (url, init) => {
@@ -32,6 +32,10 @@ globalThis.fetch = async (url, init) => {
   if (url.endsWith("/getFile")) {
     assert.equal(data.file_id, "telegram-private-id");
     return Response.json({ ok: true, result: { file_path: "docs/file.bin", file_size: 3 } });
+  }
+  if (url.endsWith("/sendMessage") && data.chat_id === failPrivateChatId) {
+    privateAttempts++;
+    return Response.json({ ok: false, error_code: 403, description: "bot was blocked by the user" });
   }
   if (url.endsWith("/sendMessage") && throttleText) {
     throttleText = false;
@@ -743,6 +747,42 @@ await deliver(946,ownerId,ownerId,"Lanjut yang tadi");
 const privateFollow=await poll(service.key);
 assert.equal(privateFollow.private_context.at(-1).assistant.text,"Kita lanjut soal menu. Pilihan mana yang mau dibahas dulu?");
 await finish(service.key,privateFollow,"ok");
+// Fallback is deterministic even if the assistant omits private_text.
+await deliver(947,79,-99,"@oldbot Sarah, lanjutkan pembahasan terakhir kita di pribadi",[{type:"mention",offset:0,length:7}]);
+const nonOwnerFallback=await poll(service.key);
+await finish(service.key,nonOwnerFallback,"Balasan grup non-owner.");
+assert.deepEqual(replies.at(-1).chat_id,-99);
+assert.equal(replies.at(-1).text,"Balasan grup non-owner.");
+await skip(other,await poll(other.key));
+await deliver(948,ownerId,-99,"@oldbot Sarah, bahas menu",[{type:"mention",offset:0,length:7}]);
+const ordinaryOwner=await poll(service.key);
+await finish(service.key,ordinaryOwner,"Balasan grup owner biasa.");
+assert.deepEqual([replies.at(-1).chat_id,replies.at(-1).text],[-99,"Balasan grup owner biasa."]);
+await skip(other,await poll(other.key));
+await deliver(949,ownerId,-99,"@oldbot lanjutkan pembahasan terakhir kita di pribadi",[{type:"mention",offset:0,length:7}]);
+const fallbackPrivate=await poll(service.key);
+const fallbackDone=event(fallbackPrivate,"Kita lanjut soal YouTube. Tema channel apa yang mau dipilih dulu?");
+await request("/v1/event",fallbackDone,auth(service.key));
+assert.deepEqual(replies.slice(-2).map(r=>[r.chat_id,r.text]),[
+  [ownerId,"Kita lanjut soal YouTube. Tema channel apa yang mau dipilih dulu?"],
+  [-99,"Siap, lanjut di chat pribadi."],
+]);
+const sentAfterFallback=sent.length;
+assert.equal((await request("/v1/event",fallbackDone,auth(service.key))).data.duplicate,true);
+assert.equal(sent.length,sentAfterFallback);
+await skip(other,await poll(other.key));
+failPrivateChatId=ownerId;
+await deliver(950,ownerId,-99,"@oldbot Sarah, lanjut chat pribadi soal menu",[{type:"mention",offset:0,length:7}]);
+const failedPrivate=await poll(service.key);
+const failedDone=event(failedPrivate,"Pembuka yang belum terkirim");
+await request("/v1/event",failedDone,auth(service.key));
+assert.deepEqual([replies.at(-1).chat_id,replies.at(-1).text],[-99,
+  "Aku belum bisa mengirim chat pribadi. Tekan Start di @sarahseblak_bot, lalu ulangi perintah lanjut pribadi di grup."]);
+assert.equal(privateAttempts,1);
+assert.equal((await request("/v1/event",failedDone,auth(service.key))).data.duplicate,true);
+assert.equal(privateAttempts,1);
+failPrivateChatId=null;
+await skip(other,await poll(other.key));
 await group(936,false,22,{text:"转发",from:{id:ownerId},forward_origin:{type:"user"}});
 const forwarded=await poll(service.key);
 assert.equal(forwarded.is_owner,false);
